@@ -1,0 +1,623 @@
+// This is your Prisma schema file,
+// learn more about it in the docs: https://pris.ly/d/prisma-schema
+
+// Looking for ways to speed up your queries, or scale easily with your serverless or edge functions?
+// Try Prisma Accelerate: https://pris.ly/cli/accelerate-init
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = "file:./dev.db"
+}
+
+// Enums pentru roluri și permisiuni
+enum UserRole {
+  ADMIN           // Administrator complet - acces total
+  MANAGER         // Manager - gestionează operațiuni și utilizatori
+  DISPATCHER      // Dispecer - gestionează comenzi și șoferi
+  DRIVER          // Șofer - vede și actualizează doar comenzile proprii
+  CLIENT          // Client - vede doar comenzile proprii
+  ACCOUNTANT      // Contabil - acces la rapoarte și facturi
+}
+
+enum AccessLevel {
+  FULL            // Acces complet (citire, scriere, ștergere)
+  WRITE           // Citire și scriere
+  READ            // Doar citire
+  NONE            // Fără acces
+}
+
+enum Permission {
+  // Comenzi
+  ORDER_CREATE
+  ORDER_READ
+  ORDER_UPDATE
+  ORDER_DELETE
+  ORDER_ASSIGN
+
+  // Clienți
+  CLIENT_CREATE
+  CLIENT_READ
+  CLIENT_UPDATE
+  CLIENT_DELETE
+
+  // Șoferi
+  DRIVER_CREATE
+  DRIVER_READ
+  DRIVER_UPDATE
+  DRIVER_DELETE
+
+  // Vehicule
+  VEHICLE_CREATE
+  VEHICLE_READ
+  VEHICLE_UPDATE
+  VEHICLE_DELETE
+
+  // Rapoarte
+  REPORT_VIEW
+  REPORT_EXPORT
+  REPORT_FINANCIAL
+
+  // Utilizatori
+  USER_CREATE
+  USER_READ
+  USER_UPDATE
+  USER_DELETE
+  USER_MANAGE_ROLES
+
+  // Setări
+  SETTINGS_VIEW
+  SETTINGS_UPDATE
+
+  // Tracking
+  TRACKING_VIEW
+  TRACKING_MANAGE
+}
+
+// Model pentru utilizatori
+model User {
+  id            String    @id @default(cuid())
+  email         String    @unique
+  emailVerified DateTime?
+  name          String?
+  password      String
+  phone         String?
+  image         String?
+  role          UserRole  @default(CLIENT)
+  isActive      Boolean   @default(true)
+
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  // Relații
+  accounts      Account[]
+  sessions      Session[]
+  orders        Order[]
+  driverProfile DriverProfile?
+  clientProfile ClientProfile?
+  permissions   UserPermission[]
+
+  @@index([email])
+  @@index([role])
+}
+
+// Model pentru profile NextAuth
+model Account {
+  id                String  @id @default(cuid())
+  userId            String
+  type              String
+  provider          String
+  providerAccountId String
+  refresh_token     String?
+  access_token      String?
+  expires_at        Int?
+  token_type        String?
+  scope             String?
+  id_token          String?
+  session_state     String?
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([provider, providerAccountId])
+  @@index([userId])
+}
+
+model Session {
+  id           String   @id @default(cuid())
+  sessionToken String   @unique
+  userId       String
+  expires      DateTime
+  user         User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+}
+
+model VerificationToken {
+  identifier String
+  token      String   @unique
+  expires    DateTime
+
+  @@unique([identifier, token])
+}
+
+// Model pentru permisiuni personalizate per utilizator
+model UserPermission {
+  id          String      @id @default(cuid())
+  userId      String
+  permission  Permission
+  accessLevel AccessLevel @default(READ)
+
+  user        User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  createdAt   DateTime    @default(now())
+  updatedAt   DateTime    @updatedAt
+
+  @@unique([userId, permission])
+  @@index([userId])
+}
+
+// Profil șofer
+model DriverProfile {
+  id              String   @id @default(cuid())
+  userId          String   @unique
+  licenseNumber   String   @unique
+  licenseExpiry   DateTime
+  vehicleId       String?
+  isAvailable     Boolean  @default(true)
+  currentLocation Json?
+
+  user            User            @relation(fields: [userId], references: [id], onDelete: Cascade)
+  vehicle         Vehicle?        @relation(fields: [vehicleId], references: [id])
+  deliveries      Order[]
+  gpsTracking     GPSTracking[]
+  refuelings      Refueling[]
+  breaks          DriverBreak[]
+  drivingSessions DrivingSession[]
+  alerts          DrivingAlert[]
+  leaves          DriverLeave[]
+
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  @@index([userId])
+  @@index([vehicleId])
+}
+
+// Profil client
+model ClientProfile {
+  id              String   @id @default(cuid())
+  userId          String   @unique
+  companyName     String?
+  taxId           String?
+  address         String?
+  billingAddress  String?
+
+  user            User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  @@index([userId])
+}
+
+// Vehicule
+model Vehicle {
+  id              String          @id @default(cuid())
+  plateNumber     String          @unique
+  model           String
+  capacity        Float
+  isActive        Boolean         @default(true)
+
+  drivers         DriverProfile[]
+  orders          Order[]
+  gpsTracking     GPSTracking[]
+  refuelings      Refueling[]
+  breaks          DriverBreak[]
+  drivingSessions DrivingSession[]
+  alerts          DrivingAlert[]
+  maintenance     VehicleMaintenance[]
+
+  createdAt       DateTime        @default(now())
+  updatedAt       DateTime        @updatedAt
+
+  @@index([plateNumber])
+}
+
+// Comenzi
+enum OrderStatus {
+  PENDING
+  ASSIGNED
+  IN_TRANSIT
+  DELIVERED
+  CANCELLED
+}
+
+model Order {
+  id              String       @id @default(cuid())
+  orderNumber     String       @unique @default(cuid())
+
+  // Client
+  clientId        String
+  client          User         @relation(fields: [clientId], references: [id])
+
+  // Șofer și vehicul
+  driverId        String?
+  driver          DriverProfile? @relation(fields: [driverId], references: [id])
+  vehicleId       String?
+  vehicle         Vehicle?     @relation(fields: [vehicleId], references: [id])
+
+  // Detalii comandă
+  deliveryAddress String
+  deliveryLocation Json?       // coordonate GPS
+  quantity        Float
+  price           Float
+  status          OrderStatus  @default(PENDING)
+
+  // Tracking
+  assignedAt      DateTime?
+  startedAt       DateTime?
+  deliveredAt     DateTime?
+
+  notes           String?
+
+  createdAt       DateTime     @default(now())
+  updatedAt       DateTime     @updatedAt
+
+  @@index([clientId])
+  @@index([driverId])
+  @@index([status])
+  @@index([createdAt])
+}
+
+// Tracking GPS în timp real
+model GPSTracking {
+  id              String        @id @default(cuid())
+  vehicleId       String
+  driverId        String
+
+  // Coordonate GPS
+  latitude        Float
+  longitude       Float
+  altitude        Float?
+  speed           Float?        // km/h
+  heading         Float?        // direcție în grade (0-360)
+  accuracy        Float?        // precizie în metri
+
+  // Informații adiționale
+  timestamp       DateTime      @default(now())
+  isMoving        Boolean       @default(false)
+  batteryLevel    Float?        // nivel baterie dispozitiv GPS
+
+  vehicle         Vehicle       @relation(fields: [vehicleId], references: [id], onDelete: Cascade)
+  driver          DriverProfile @relation(fields: [driverId], references: [id], onDelete: Cascade)
+
+  createdAt       DateTime      @default(now())
+
+  @@index([vehicleId])
+  @@index([driverId])
+  @@index([timestamp])
+  @@index([vehicleId, timestamp])
+}
+
+// Alimentări (detectate din plăți cu cardul)
+enum FuelType {
+  DIESEL
+  PETROL
+  LPG
+  CNG
+  ELECTRIC
+}
+
+model Refueling {
+  id              String        @id @default(cuid())
+  vehicleId       String
+  driverId        String
+
+  // Detalii alimentare
+  fuelType        FuelType
+  liters          Float
+  pricePerLiter   Float
+  totalAmount     Float
+
+  // Locație
+  stationName     String?
+  latitude        Float?
+  longitude       Float?
+  address         String?
+
+  // Informații kilometraj (din GPS)
+  odometer        Float?        // km totali
+  tripDistance    Float?        // km parcurși de la ultima alimentare
+
+  // Plată
+  cardLastDigits  String?       // ultimele 4 cifre ale cardului
+  transactionId   String?       @unique
+  receiptUrl      String?
+
+  // Tracking
+  refueledAt      DateTime      @default(now())
+
+  vehicle         Vehicle       @relation(fields: [vehicleId], references: [id], onDelete: Cascade)
+  driver          DriverProfile @relation(fields: [driverId], references: [id], onDelete: Cascade)
+
+  createdAt       DateTime      @default(now())
+  updatedAt       DateTime      @updatedAt
+
+  @@index([vehicleId])
+  @@index([driverId])
+  @@index([refueledAt])
+  @@index([transactionId])
+}
+
+// Pauze și ore de odihnă obligatorii
+enum BreakType {
+  SHORT_BREAK     // pauză scurtă (15-30 min)
+  MEAL_BREAK      // pauză masă (45+ min)
+  REST_BREAK      // odihnă obligatorie (9-11 ore)
+  EMERGENCY       // oprire de urgență
+}
+
+enum BreakStatus {
+  SCHEDULED       // programată
+  IN_PROGRESS     // în desfășurare
+  COMPLETED       // finalizată
+  SKIPPED         // sărita (problematic!)
+  OVERDUE         // depășită (alertă!)
+}
+
+model DriverBreak {
+  id              String        @id @default(cuid())
+  driverId        String
+  vehicleId       String?
+
+  // Tip și status
+  breakType       BreakType
+  status          BreakStatus   @default(SCHEDULED)
+
+  // Timp
+  scheduledStart  DateTime?
+  actualStart     DateTime?
+  scheduledEnd    DateTime?
+  actualEnd       DateTime?
+  duration        Int?          // minute
+
+  // Locație
+  latitude        Float?
+  longitude       Float?
+  address         String?
+
+  // Regulamente
+  isCompliant     Boolean       @default(true)  // conform regulamentelor
+  hoursBeforeBreak Float?       // ore conduse înainte de pauză
+
+  notes           String?
+
+  driver          DriverProfile @relation(fields: [driverId], references: [id], onDelete: Cascade)
+  vehicle         Vehicle?      @relation(fields: [vehicleId], references: [id])
+
+  createdAt       DateTime      @default(now())
+  updatedAt       DateTime      @updatedAt
+
+  @@index([driverId])
+  @@index([status])
+  @@index([scheduledStart])
+  @@index([driverId, status])
+}
+
+// Sesiuni de conducere (pentru calcul ore conduse)
+enum DrivingSessionStatus {
+  ACTIVE
+  PAUSED
+  COMPLETED
+}
+
+model DrivingSession {
+  id              String              @id @default(cuid())
+  driverId        String
+  vehicleId       String
+
+  // Sesiune
+  status          DrivingSessionStatus @default(ACTIVE)
+  startTime       DateTime            @default(now())
+  endTime         DateTime?
+
+  // Statistici
+  totalDistance   Float?              // km
+  totalDuration   Int?                // minute
+  averageSpeed    Float?              // km/h
+  maxSpeed        Float?              // km/h
+
+  // Alerte și compliance
+  hasAlerts       Boolean             @default(false)
+  alertCount      Int                 @default(0)
+  isCompliant     Boolean             @default(true)
+
+  driver          DriverProfile       @relation(fields: [driverId], references: [id], onDelete: Cascade)
+  vehicle         Vehicle             @relation(fields: [vehicleId], references: [id], onDelete: Cascade)
+  alerts          DrivingAlert[]
+
+  createdAt       DateTime            @default(now())
+  updatedAt       DateTime            @updatedAt
+
+  @@index([driverId])
+  @@index([vehicleId])
+  @@index([status])
+  @@index([startTime])
+}
+
+// Alerte pentru șoferi
+enum AlertType {
+  SPEEDING              // viteză excesivă
+  BREAK_OVERDUE         // pauză obligatorie depășită
+  DRIVING_TIME_LIMIT    // limita de timp de conducere
+  REST_TIME_REQUIRED    // odihnă obligatorie necesară
+  FUEL_LOW              // combustibil scăzut
+  MAINTENANCE_DUE       // mentenanță necesară
+  ROUTE_DEVIATION       // abatere de la traseu
+  HARSH_BRAKING         // frânare bruscă
+  HARSH_ACCELERATION    // accelerare bruscă
+  IDLE_TIME_EXCESSIVE   // timp excesiv în ralanti
+}
+
+enum AlertSeverity {
+  INFO
+  WARNING
+  CRITICAL
+}
+
+model DrivingAlert {
+  id              String          @id @default(cuid())
+  driverId        String
+  vehicleId       String
+  sessionId       String?
+
+  // Alert
+  type            AlertType
+  severity        AlertSeverity
+  message         String
+
+  // Locație
+  latitude        Float?
+  longitude       Float?
+
+  // Detalii specifice
+  metadata        Json?           // date suplimentare (ex: viteza exactă, etc)
+
+  // Status
+  isRead          Boolean         @default(false)
+  isResolved      Boolean         @default(false)
+  resolvedAt      DateTime?
+  resolvedBy      String?
+
+  triggeredAt     DateTime        @default(now())
+
+  driver          DriverProfile   @relation(fields: [driverId], references: [id], onDelete: Cascade)
+  vehicle         Vehicle         @relation(fields: [vehicleId], references: [id], onDelete: Cascade)
+  session         DrivingSession? @relation(fields: [sessionId], references: [id])
+
+  createdAt       DateTime        @default(now())
+
+  @@index([driverId])
+  @@index([vehicleId])
+  @@index([type])
+  @@index([severity])
+  @@index([isRead])
+  @@index([triggeredAt])
+}
+
+// Concedii șoferi
+enum LeaveType {
+  VACATION        // concediu de odihnă
+  SICK_LEAVE      // concediu medical
+  PERSONAL        // concediu personal
+  UNPAID          // concediu fără plată
+  OTHER           // altele
+}
+
+enum LeaveStatus {
+  PENDING         // în așteptare
+  APPROVED        // aprobat
+  REJECTED        // respins
+  CANCELLED       // anulat
+}
+
+model DriverLeave {
+  id              String        @id @default(cuid())
+  driverId        String
+
+  // Detalii concediu
+  leaveType       LeaveType
+  status          LeaveStatus   @default(PENDING)
+  startDate       DateTime
+  endDate         DateTime
+  days            Int           // număr de zile
+
+  // Motiv și documente
+  reason          String?
+  documents       Json?         // URLs către documente (ex: certificat medical)
+
+  // Aprobare
+  approvedBy      String?
+  approvedAt      DateTime?
+  rejectionReason String?
+
+  notes           String?
+
+  driver          DriverProfile @relation(fields: [driverId], references: [id], onDelete: Cascade)
+
+  createdAt       DateTime      @default(now())
+  updatedAt       DateTime      @updatedAt
+
+  @@index([driverId])
+  @@index([status])
+  @@index([startDate])
+  @@index([endDate])
+  @@index([driverId, startDate, endDate])
+}
+
+// Mentenanță și revizii vehicule
+enum MaintenanceType {
+  ROUTINE_SERVICE       // service periodic
+  TIRE_CHANGE          // schimb anvelope
+  BRAKE_SERVICE        // service frâne
+  OIL_CHANGE           // schimb ulei
+  INSPECTION           // inspecție tehnică (ITP)
+  REPAIR               // reparație
+  CLEANING             // curățenie
+  OTHER                // altele
+}
+
+enum MaintenanceStatus {
+  SCHEDULED            // programată
+  IN_PROGRESS          // în desfășurare
+  COMPLETED            // finalizată
+  CANCELLED            // anulată
+  OVERDUE              // depășită
+}
+
+model VehicleMaintenance {
+  id              String            @id @default(cuid())
+  vehicleId       String
+
+  // Detalii mentenanță
+  maintenanceType MaintenanceType
+  status          MaintenanceStatus @default(SCHEDULED)
+
+  // Programare
+  scheduledDate   DateTime
+  scheduledEndDate DateTime?
+  actualStartDate DateTime?
+  actualEndDate   DateTime?
+
+  // Detalii service
+  serviceProvider String?           // nume service/garaj
+  description     String?
+  odometer        Float?            // km la momentul mentenanței
+
+  // Costuri
+  estimatedCost   Float?
+  actualCost      Float?
+
+  // Documente
+  invoiceUrl      String?
+  documents       Json?             // URLs către alte documente
+
+  // Piese înlocuite
+  parts           Json?             // listă piese înlocuite
+
+  notes           String?
+
+  vehicle         Vehicle           @relation(fields: [vehicleId], references: [id], onDelete: Cascade)
+
+  createdAt       DateTime          @default(now())
+  updatedAt       DateTime          @updatedAt
+
+  @@index([vehicleId])
+  @@index([status])
+  @@index([scheduledDate])
+  @@index([maintenanceType])
+  @@index([vehicleId, scheduledDate])
+}
